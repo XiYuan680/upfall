@@ -1,78 +1,114 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one starts a fresh world from the seed
-// and plays the real rules forward: the digger walks, digs a shaft down toward the nearest gems and
-// builds a few blocks (the sand falls, as the twist says), so the same seed always gives the same frame.
-import { GEM, LAVA, STEP } from './config.js';
-import { MODE_PLAY, MODE_TITLE } from './game.js';
+// The screenshot scenes behind ?shot=start|play|flip|end&seed=N. Each starts the real world from the
+// seed and plays the real rules forward, so the same seed always gives the same frame: the title over
+// both islands, a mining moment on the lower island, the walker inverted on the ceiling beside a
+// sunshard, and the win card at the beacon.
+import { AIR, SAND, STEP, TILE, VIEW } from './config.js';
+import { MODE_PLAY, MODE_TITLE, MODE_WON } from './game.js';
 
-/** Hold the controls for `seconds` of play. */
+/** Hold a set of controls for `seconds` of real play. */
 function play(game, seconds, controls) {
-  for (let t = 0; t < seconds; t += STEP) game.step(STEP, { move: 0, jump: false, slot: -1, dig: false, place: false, mouse: { x: 0, y: 0 }, ...controls });
-}
-
-/** Dig straight down under the digger (both columns its body stands on) `depth` tiles, a tile at a time, falling as it goes. */
-function digDown(game, depth) {
-  for (let i = 0; i < depth; i += 1) {
-    const b = game.player.body;
-    const y = Math.floor(b.y + 1.75);
-    game.digAt(Math.floor(b.x), y);
-    game.digAt(Math.floor(b.x + 0.74), y);
-    play(game, 0.3, {});
+  for (let t = 0; t < seconds; t += STEP) {
+    game.step(STEP, { move: 0, jump: false, slot: -1, dig: false, place: false, mouse: { x: 0, y: 0 }, ...controls });
   }
 }
 
-/** Dig the cells beside the digger, `steps` columns toward `side` (-1 or 1), walking into the gap. */
-function tunnel(game, side, steps) {
-  for (let i = 0; i < steps; i += 1) {
-    const b = game.player.body;
-    const x = Math.floor(b.x + 0.35) + side;
-    const y = Math.floor(b.y + 1.2);
-    game.digAt(x, y);
-    game.digAt(x, y - 1);
-    play(game, 0.1, { move: side });
+/** Screen point of a block's middle. */
+function screenOf(game, cx, cy) {
+  return { x: (cx + 0.5) * TILE - game.camera.x, y: (cy + 0.5) * TILE - game.camera.y };
+}
+
+/** Frame the camera on a point of the world, keeping it inside. */
+function lookAt(game, tx, ty) {
+  game.camera.x = Math.max(0, Math.min(game.world.width * TILE - VIEW.width, tx * TILE - VIEW.width / 2));
+  game.camera.y = Math.max(0, Math.min(game.world.height * TILE - VIEW.height, ty * TILE - VIEW.height / 2));
+}
+
+function titleShot(game) {
+  game.run.mode = MODE_TITLE;
+  const b = game.player.body;
+  // Both rims of the sky slice: the ceiling at the top of the frame, the lower island's face low down.
+  lookAt(game, b.x, 44);
+}
+
+function playShot(game, renderer) {
+  game.run.mode = MODE_PLAY;
+  play(game, 0.4, {});
+  const b = game.player.body;
+  const px = Math.floor(b.x + 0.39);
+  const surface = game.world.topAt(px + 2);
+  // Mine a shallow cut just ahead, then build one block behind: the two verbs, both visible.
+  game.digAt(px + 2, surface);
+  game.digAt(px + 2, surface + 1);
+  game.digAt(px + 3, surface);
+  renderer?.burst((px + 2.5) * TILE - game.camera.x, (surface + 0.5) * TILE - game.camera.y, '#6a4832');
+  game.run.slot = 1;
+  game.placeAt(px - 2, game.world.topAt(px - 2) - 1);
+  game.run.sunshards = 2;
+  game.run.time = 74;
+  game.run.message = 'Sunshard 2 of 6';
+  play(game, 0.35, {});
+  game.run.message = 'Sunshard 2 of 6';
+  return screenOf(game, px + 4, surface);
+}
+
+function flipShot(game) {
+  game.run.mode = MODE_PLAY;
+  game.flip();
+  // Fall up the whole gap and land on the ceiling.
+  for (let t = 0; t < 4 && !game.player.body.onGround; t += STEP) play(game, STEP, {});
+  const b = game.player.body;
+  const shy = game.world.state.upperBottom;
+  // The nearest sunshard along the ceiling's underside.
+  let target = null;
+  for (const shard of game.world.state.sunshards) {
+    if (target === null || Math.abs(shard.x - b.x) < Math.abs(target.x - b.x)) target = shard;
   }
+  // Stand a step off the shard's column so the shard sits in clear view beside the walker.
+  const standX = target.x > b.x ? target.x - 2 : target.x + 2;
+  play(game, 0.4, {});
+  // Let loose blocks — sand and grit from the islands — answer the new gravity.
+  for (let x = Math.max(2, Math.floor(b.x) - 6); x < Math.min(game.world.width - 2, Math.floor(b.x) + 7); x += 1) {
+    if (Math.abs(x - b.x) > 2.5 && game.inWorld(x, shy[x] + 2)) game.world.set(x, shy[x] + 2, SAND);
+  }
+  play(game, 0.5, {});
+  // Clear a shelf under the ceiling so the walker stands in open light rather than in the grit the
+  // sky just rained upward, then set the walker on the clean underside.
+  for (let dx = -5; dx <= 5; dx += 1) {
+    for (let dy = 1; dy <= 4; dy += 1) game.world.set(standX + dx, shy[standX + dx] + dy, AIR);
+  }
+  game.player.spawn(standX, -1);
+  // Frame the ceiling as the floor it now is.
+  lookAt(game, standX + 1, 44);
+  game.run.sunshards = 1;
+  game.run.time = 128;
+  game.run.message = 'Gravity up: walk the ceiling';
+  return screenOf(game, target.x, target.y);
+}
+
+function endShot(game) {
+  game.run.mode = MODE_PLAY;
+  for (const shard of game.world.state.sunshards) game.world.set(shard.x, shard.y, AIR);
+  game.run.sunshards = game.run.sunshardGoal;
+  game.player.spawn(game.world.state.beacon.x - 2, 1);
+  game.run.gravity = 1;
+  game.run.time = 92;
+  game.run.dug = 87;
+  game.run.placed = 41;
+  game.run.message = '';
+  lookAt(game, game.world.state.beacon.x - 6, game.world.state.beacon.y - 4);
+  game.run.mode = MODE_WON;
+  return { x: VIEW.width / 2, y: VIEW.height / 2 };
 }
 
 /**
- * Set `game` to the named scene (start, play or end; any other name is start), returning the best time
- * the screen shows.
+ * Set `game` to the named scene and return the mouse position the frame should aim from. Unknown
+ * names fall back to the title.
  */
-export function stageShot(name, game) {
+export function stageShot(name, game, renderer) {
   game.reset();
-  if (name !== 'play' && name !== 'end') {
-    game.run.mode = MODE_TITLE;
-    return 0;
-  }
-  game.run.mode = MODE_PLAY;
-  play(game, 0.5, {});
-  // Walk to the column above the shallowest gem and dig down to its row, then tunnel to it.
-  const b = game.player.body;
-  const gems = game.world.state.gems.slice().sort((p, q) => p[1] - q[1] || Math.abs(p[0] - b.x) - Math.abs(q[0] - b.x));
-  const [gx, gy] = gems[0];
-  const side = gx > b.x ? 1 : -1;
-  for (let i = 0; i < 400 && Math.floor(game.player.body.x + 0.35) !== gx - side * 3; i += 1) play(game, 0.05, { move: side, jump: true });
-  play(game, 0.6, {});
-  digDown(game, Math.max(0, gy - Math.floor(game.player.body.y + 1.7) + 1));
-  tunnel(game, side, 4);
-  if (game.world.get(gx, gy) === GEM) game.digAt(gx, gy);
-  // Build a short stair back up: dirt, then sand on it, which holds; sand placed over the gap would drop.
-  game.run.slot = 0;
-  const px = Math.floor(game.player.body.x + 0.35) - side;
-  const py = Math.floor(game.player.body.y);
-  game.placeAt(px, py);
-  game.run.slot = 1;
-  game.placeAt(px, py - 1);
-  play(game, 1.2, {});
-  game.run.time += 71;
-  game.run.message = `Gem ${game.run.gems} of 6`;
-  if (name === 'end') {
-    // Head for the nearest lava pool and dig down into it, as a greedy digger does: the run ends in the lava.
-    let lavaX = -1;
-    for (let x = 0; x < game.world.width; x += 1) if (game.world.get(x, game.world.height - 3) === LAVA && (lavaX < 0 || Math.abs(x - game.player.body.x) < Math.abs(lavaX - game.player.body.x))) lavaX = x;
-    const way = lavaX > game.player.body.x ? 1 : -1;
-    for (let i = 0; i < 60 && (lavaX + 0.5 - (game.player.body.x + 0.375)) * way > 0.5; i += 1) tunnel(game, way, 1);
-    for (let i = 0; i < 60 && game.run.mode === MODE_PLAY; i += 1) digDown(game, 1);
-    game.run.time += 40;
-  }
-  return 0;
+  if (name === 'play') return playShot(game, renderer);
+  if (name === 'flip') return flipShot(game);
+  if (name === 'end') return endShot(game);
+  titleShot(game);
+  return { x: VIEW.width / 2 + 60, y: VIEW.height / 2 };
 }
-

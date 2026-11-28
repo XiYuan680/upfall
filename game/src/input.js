@@ -1,9 +1,11 @@
-// Keyboard and mouse. Held keys walk and jump; the mouse aims at a cell; left click digs and right
-// click places; 1 to 3 pick the block. One-shot presses (start, pause, restart) are queued as bit
-// flags and taken once by the loop.
+// Keyboard and mouse. Held keys walk and jump, G flips gravity, R restarts, Enter confirms on the
+// cards. The mouse aims at a block; left click mines, right click builds, the wheel changes the
+// carried block. One-shot presses are queued as bit flags and taken once by the loop.
 
 export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+export const ACTION_FLIP = 2;
+export const ACTION_RESTART = 4;
+export const ACTION_PAUSE = 8;
 
 export function createInput(canvas, view) {
   const held = new Set();
@@ -12,9 +14,12 @@ export function createInput(canvas, view) {
   let slot = -1;
 
   window.addEventListener('keydown', (event) => {
-    if (['Space', 'Enter'].includes(event.code) && !event.repeat) actions |= ACTION_CONFIRM;
-    if (['KeyP', 'Escape'].includes(event.code) && !event.repeat) actions |= ACTION_PAUSE;
-    if (/^Digit[1-3]$/.test(event.code)) slot = Number(event.code.slice(5)) - 1;
+    if (event.repeat) return;
+    if (event.code === 'Enter' || event.code === 'Space') actions |= ACTION_CONFIRM;
+    if (event.code === 'KeyG') actions |= ACTION_FLIP;
+    if (event.code === 'KeyR') actions |= ACTION_RESTART;
+    if (event.code === 'KeyP' || event.code === 'Escape') actions |= ACTION_PAUSE;
+    if (/^Digit[1-4]$/.test(event.code)) slot = Number(event.code.slice(5)) - 1;
     held.add(event.code);
     if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
   });
@@ -31,6 +36,11 @@ export function createInput(canvas, view) {
     if (event.button === 2) mouse.place = true;
     actions |= ACTION_CONFIRM;
   });
+  canvas.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    const step = event.deltaY > 0 ? 1 : -1;
+    slot = ((slot < 0 ? 0 : slot) + step + 4) % 4;
+  }, { passive: false });
 
   return {
     mouse,

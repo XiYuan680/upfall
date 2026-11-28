@@ -1,15 +1,23 @@
-// The digger: a box that walks, jumps and falls through the block grid, stopped by solid cells
-// on each axis in turn, and the reach test for which cell the mouse points at.
-import { LAVA, PLAYER } from './config.js';
+// The sunwalker: a small body that walks, jumps and falls through the blocks toward whichever way
+// gravity points. With gravity inverted it stands on the underside of the upper island, head "down",
+// and a jump pushes it toward the lower island. Also the reach test for the cell under the mouse.
+import { PLAYER } from './config.js';
 
 export function createPlayer(world) {
-  const body = { x: 0, y: 0, vx: 0, vy: 0, onGround: false, facing: 1 };
+  const body = { x: 0, y: 0, vx: 0, vy: 0, onGround: false, facing: 1, landed: 0, coyote: 0 };
 
-  function spawn(x) {
-    body.x = x + 0.5 - PLAYER.width / 2;
-    body.y = world.topAt(x) - PLAYER.height - 0.01;
+  /** Stand `x` on the surface for the current pull: the lower island's top, or the upper's underside. */
+  function spawn(x, gravity) {
+    const cx = Math.max(1, Math.min(world.width - 2, x));
+    body.x = cx + 0.5 - PLAYER.width / 2;
+    body.y = gravity >= 0 ? world.topAt(cx) - PLAYER.height - 0.02 : world.bottomAt(cx) + 1;
     body.vx = 0;
     body.vy = 0;
+    body.onGround = false;
+    body.landed = 0;
+    body.coyote = 0;
+    body.facing = 1;
+    return body;
   }
 
   function blocked(x, y) {
@@ -21,44 +29,82 @@ export function createPlayer(world) {
     return false;
   }
 
-  /** Advance one step with `move` (-1, 0, 1) and `jump`; returns true when the body touches lava. */
-  function update(dt, move, jump) {
+  /** Whether the body would be held from the gravity side at (x, y): ground underfoot, or ceiling overhead. */
+  function supported(x, y, dir) {
+    const cx = Math.floor(x + PLAYER.width / 2);
+    const cy = Math.floor(dir > 0 ? y + PLAYER.height + 0.08 : y - 0.08);
+    return world.solid(cx, cy);
+  }
+
+  /**
+   * One block of step assist: climbing a ledge on the floor, ducking under a dip in the ceiling. Only
+   * where the new spot has something on the gravity side, so no running up walls.
+   */
+  function stepAssist(nx, dir) {
+    const shifted = body.y - dir;
+    if (!blocked(nx, shifted) && supported(nx, shifted, dir)) {
+      body.x = nx;
+      body.y = shifted;
+      body.vy = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Advance one step with `move` (-1, 0, 1), `jump` (held) and `gravity` (+1 down, -1 up).
+   * Returns { landed, impact, out } where `out` says the body left the world entirely.
+   */
+  function update(dt, move, jump, gravity) {
+    const dir = gravity >= 0 ? 1 : -1;
     body.vx = move * PLAYER.speed;
     if (move !== 0) body.facing = move;
-    if (jump && body.onGround) body.vy = -PLAYER.jump;
-    body.vy = Math.min(body.vy + PLAYER.gravity * dt, 30);
+    if (jump && (body.onGround || body.coyote > 0)) {
+      body.vy = -PLAYER.jump * dir;
+      body.coyote = 0;
+      body.onGround = false;
+    }
+    body.coyote = Math.max(0, body.coyote - dt);
+    body.vy = Math.max(-PLAYER.terminal, Math.min(PLAYER.terminal, body.vy + PLAYER.gravity * dir * dt));
 
     const nx = body.x + body.vx * dt;
     if (!blocked(nx, body.y)) body.x = nx;
-    else body.vx = 0;
+    else if (!(body.onGround && move !== 0 && stepAssist(nx, dir))) body.vx = 0;
 
+    body.landed = 0;
     const ny = body.y + body.vy * dt;
-    body.onGround = false;
-    if (!blocked(body.x, ny)) body.y = ny;
-    else {
-      if (body.vy > 0) {
-        body.y = Math.floor(ny + PLAYER.height) - PLAYER.height - 0.001;
+    const wasFalling = body.vy * dir > 0;
+    if (!blocked(body.x, ny)) {
+      body.y = ny;
+      body.onGround = false;
+    } else {
+      // Land on the far side of the body from gravity: the ground below, or the ceiling above.
+      if (wasFalling) {
+        body.landed = Math.abs(body.vy);
         body.onGround = true;
-      } else body.y = Math.ceil(ny);
+        body.coyote = 0.09;
+      }
+      if (dir > 0) body.y = Math.floor(ny + PLAYER.height) - PLAYER.height - 0.001;
+      else body.y = Math.ceil(ny) + 0.001;
       body.vy = 0;
     }
-    if (blocked(body.x, body.y)) body.y -= 1; // a block fell onto the player: step up out of it
-    const fx = Math.floor(body.x + PLAYER.width / 2);
-    const fy = Math.floor(body.y + PLAYER.height - 0.2);
-    return world.get(fx, fy) === LAVA || world.get(fx, fy + 1) === LAVA;
+    // A block that fell onto the head: work out of it, away from gravity, at most one block.
+    for (let i = 0; i < 18 && blocked(body.x, body.y); i += 1) body.y -= dir * 0.1;
+    const out = body.y + PLAYER.height < -3 || body.y > world.height + 3;
+    return { landed: body.landed > 0, impact: body.landed, out };
   }
 
-  /** Whether a cell is within reach of the player's middle. */
+  /** Whether a cell is within the player's reach of the body's middle. */
   function reaches(cx, cy) {
     const mx = body.x + PLAYER.width / 2;
     const my = body.y + PLAYER.height / 2;
     return Math.hypot(cx + 0.5 - mx, cy + 0.5 - my) <= PLAYER.reach;
   }
 
-  /** Whether a cell overlaps the player's box (no placing a block inside yourself). */
+  /** Whether a cell overlaps the body (no placing a block inside yourself). */
   function overlaps(cx, cy) {
     return cx + 1 > body.x && cx < body.x + PLAYER.width && cy + 1 > body.y && cy < body.y + PLAYER.height;
   }
 
-  return { body, spawn, update, reaches, overlaps };
+  return { body, spawn, update, reaches, overlaps, blocked };
 }
